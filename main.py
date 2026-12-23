@@ -194,24 +194,17 @@ def process_drop(game, title, url, message=None, image_url=None):
     logging.info("Notification sent: %s", title)
 
 
-def make_test_message(
-    game,
-    kind,
-    reward,
-    start,
-    end,
-    condition,
-    link
-):
+def make_test_message(game, sections, link):
+    safe_game = html.escape(game)
+    safe_link = html.escape(link, quote=True)
+
+    content = "\n\n━━━━━━━━━━━━━━\n\n".join(sections)
+
     return (
-        f"<b>{game}</b>\n\n"
-        f"{kind}\n\n"
-        f"📦 <b>{html.escape(reward)}</b>\n\n"
-        f"📅 <b>Начало:</b> {start}\n"
-        f"📅 <b>Конец:</b> {end}\n\n"
-        f"⏱ <b>Условия:</b>\n{html.escape(condition)}\n\n"
-        f'<a href="{html.escape(link, quote=True)}">'
-        f"Официальный анонс в Steam</a>"
+        f"<b>{safe_game}</b>\n\n"
+        f"<b>TWITCH DROPS — АКТИВНАЯ КАМПАНИЯ</b>\n\n"
+        f"{content}\n\n"
+        f'<a href="{safe_link}">Официальный анонс в Steam</a>'
     )
 
 
@@ -221,96 +214,90 @@ def send_latest_drop_tests():
 
     poe1_link = (
         "https://steamcommunity.com/games/PathofExile/"
-        "announcements/detail/1849192144184779"
+        "announcements/detail/1849192144184779?l=russian"
     )
 
     poe2_link = (
-        "https://store.steampowered.com/news/app/2694490/"
-        "view/698783771464302605"
+        "https://pathofexile2.com/community/post/995?l=russian"
     )
+
+    poe1_sections = [
+        (
+            "🎁 <b>БЕСПЛАТНЫЙ TWITCH DROP</b>\n"
+            "📦 Редкий эффект добивания «Теневой удар щупальцами»\n"
+            "<i>Umbral Tentacle Slam Rare Finisher Effect</i>\n"
+            "📅 13.11.2026 19:00 UTC — 22.11.2026 19:00 UTC\n"
+            "⏱ Посмотреть 3 часа трансляций в категории Path of Exile на Twitch."
+        ),
+        (
+            "💎 <b>НАГРАДА ЗА ПОДПИСКИ</b>\n"
+            "📦 Эффект портала «Умбра»\n"
+            "<i>Umbral Portal Effect</i>\n"
+            "📅 13.11.2026 19:00 UTC — 22.11.2026 19:00 UTC\n"
+            "⏱ Купить или подарить 2 платные подписки Twitch любого уровня. "
+            "Prime не учитывается."
+        )
+    ]
+
+    poe2_sections = [
+        (
+            "🎁 <b>НЕДЕЛЯ 1</b>\n"
+            "📦 Украшение на спину «Детёныш в клетке»\n"
+            "<i>Caged Hatchling Back Attachment</i>\n"
+            "📅 11.12.2026 19:00 UTC — 19.12.2026 10:59 UTC\n"
+            "⏱ Посмотреть 3 часа трансляций в категории Path of Exile 2 на Twitch."
+        ),
+        (
+            "🎁 <b>НЕДЕЛЯ 2</b>\n"
+            "📦 Эффект портала «Колокольное святилище»\n"
+            "<i>Bell Shrine Portal Effect</i>\n"
+            "📅 19.12.2026 11:00 UTC — 26.12.2026 10:59 UTC\n"
+            "⏱ Посмотреть 3 часа трансляций в категории Path of Exile 2 на Twitch."
+        ),
+        (
+            "💎 <b>НАГРАДА ЗА ПОДПИСКИ</b>\n"
+            "📦 Питомец «Жнец порчи»\n"
+            "<i>Corruption Harvester Pet</i>\n"
+            "📅 11.12.2026 19:00 UTC — 26.12.2026 10:59 UTC\n"
+            "⏱ Купить или подарить 2 платные подписки Twitch любого уровня. "
+            "Prime не учитывается."
+        )
+    ]
 
     tests = [
         (
             poe1,
-            "🎁 <b>БЕСПЛАТНЫЙ TWITCH DROP</b>",
-            "Umbral Tentacle Slam Rare Finisher Effect",
-            "13.11.2026 19:00 UTC",
-            "22.11.2026 19:00 UTC",
-            "Посмотреть 3 часа трансляций в категории Path of Exile на Twitch.",
-            poe1_link
-        ),
-        (
-            poe1,
-            "💎 <b>НАГРАДА ЗА ПОДПИСКИ</b>",
-            "Umbral Portal Effect",
-            "13.11.2026 19:00 UTC",
-            "22.11.2026 19:00 UTC",
-            "Купить или подарить 2 платные подписки Twitch любого уровня во время трансляции Path of Exile 1. Prime не учитывается.",
-            poe1_link
+            make_test_message(poe1, poe1_sections, poe1_link)
         ),
         (
             poe2,
-            "🎁 <b>БЕСПЛАТНЫЙ TWITCH DROP — НЕДЕЛЯ 1</b>",
-            "Caged Hatchling Back Attachment",
-            "11.12.2026 19:00 UTC",
-            "19.12.2026 11:00 UTC",
-            "Посмотреть 3 часа трансляций в категории Path of Exile 2 на Twitch в течение первой недели кампании.",
-            poe2_link
-        ),
-        (
-            poe2,
-            "🎁 <b>БЕСПЛАТНЫЙ TWITCH DROP — НЕДЕЛЯ 2</b>",
-            "Bell Shrine Portal Effect",
-            "19.12.2026 11:00 UTC",
-            "26.12.2026 11:00 UTC",
-            "Посмотреть 3 часа трансляций в категории Path of Exile 2 на Twitch в течение второй недели кампании.",
-            poe2_link
-        ),
-        (
-            poe2,
-            "💎 <b>НАГРАДА ЗА ПОДПИСКИ</b>",
-            "Corruption Harvester Pet",
-            "11.12.2026 19:00 UTC",
-            "26.12.2026 10:59 UTC",
-            "Купить или подарить 2 платные подписки Twitch любого уровня во время трансляции Path of Exile 2. Prime не учитывается.",
-            poe2_link
+            make_test_message(poe2, poe2_sections, poe2_link)
         )
     ]
 
-    logging.info("Sending latest campaign test messages.")
+    logging.info("Sending grouped campaign test messages.")
 
-    for index, test in enumerate(tests, start=1):
-        game, kind, reward, start, end, condition, link = test
-
-        message = make_test_message(
-            game,
-            kind,
-            reward,
-            start,
-            end,
-            condition,
-            link
-        )
-
+    for index, (game, message) in enumerate(tests, start=1):
         try:
             send_game_message(game, message)
+
             logging.info(
                 "Test message %s/%s sent: %s",
                 index,
                 len(tests),
-                reward
+                game
             )
 
         except Exception:
             logging.exception(
                 "Test message failed: %s",
-                reward
+                game
             )
 
         if index < len(tests):
             time.sleep(2)
 
-    logging.info("Latest campaign tests finished.")
+    logging.info("Grouped campaign tests finished.")
 
 
 def main():
