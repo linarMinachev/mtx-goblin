@@ -67,31 +67,42 @@ def fetch_news(app_id):
 
 def parse_date(value, published):
     value = value.strip()
-    value = re.sub(r"(\d+)(st|nd|rd|th)", r"\1", value, flags=re.I)
+    value = re.sub(
+        r"(\d+)(st|nd|rd|th)",
+        r"\1",
+        value,
+        flags=re.I
+    )
 
-    zone = None
+    match = re.search(r"\b(PDT|PST|UTC)\b", value, re.I)
 
-    if re.search(r"\bPDT\b", value, re.I):
-        zone = timezone(timedelta(hours=-7))
-    elif re.search(r"\bPST\b", value, re.I):
-        zone = timezone(timedelta(hours=-8))
-    elif re.search(r"\bUTC\b", value, re.I):
-        zone = timezone.utc
-
-    if zone is None:
+    if not match:
         return None
 
+    zone_name = match.group(1).upper()
+
+    zones = {
+        "PDT": timezone(timedelta(hours=-7)),
+        "PST": timezone(timedelta(hours=-8)),
+        "UTC": timezone.utc,
+    }
+
+    zone = zones[zone_name]
     value = re.sub(r"\b(PDT|PST|UTC)\b", "", value, flags=re.I)
     value = value.replace(",", " ")
     value = re.sub(r"\s+", " ", value).strip()
 
     formats = [
+        "%I%p %b %d",
+        "%I %p %b %d",
+        "%I%p %B %d",
+        "%I %p %B %d",
+        "%b %d %I%p",
+        "%b %d %I %p",
+        "%B %d %I%p",
+        "%B %d %I %p",
         "%B %d %Y %I:%M %p",
         "%b %d %Y %I:%M %p",
-        "%B %d %I:%M %p",
-        "%b %d %I:%M %p",
-        "%B %d %Y",
-        "%b %d %Y",
     ]
 
     for fmt in formats:
@@ -101,7 +112,9 @@ def parse_date(value, published):
             if "%Y" not in fmt:
                 result = result.replace(year=published.year)
 
-            return result.replace(tzinfo=zone).astimezone(timezone.utc)
+            return result.replace(
+                tzinfo=zone
+            ).astimezone(timezone.utc)
 
         except ValueError:
             continue
