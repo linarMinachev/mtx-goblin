@@ -44,8 +44,34 @@ class ArticleParser(HTMLParser):
         self.text.append(data)
 
     def get_text(self):
-        value = html.unescape(" ".join(self.text))
-        return re.sub(r"[ \t]+", " ", value)
+    value = html.unescape(" ".join(self.text))
+
+    # Превращаем BBCode-разметку Steam в отдельные строки
+    value = re.sub(
+        r"\[/?(?:h[1-6]|p|div|br|li|list|ul|ol)\b[^\]]*\]",
+        "\n",
+        value,
+        flags=re.I
+    )
+
+    # Убираем форматирование
+    value = re.sub(
+        r"\[/?(?:b|i|u|strike|url|quote|center)\b[^\]]*\]",
+        "",
+        value,
+        flags=re.I
+    )
+
+    # Убираем HTML-разметку
+    value = re.sub(r"<[^>]+>", " ", value)
+
+    # Чистим пробелы, сохраняя разделение строк
+    lines = [
+        re.sub(r"\s+", " ", line).strip()
+        for line in value.splitlines()
+    ]
+
+    return "\n".join(line for line in lines if line)
 
 
 def fetch_news(app_id):
