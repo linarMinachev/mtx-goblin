@@ -8,12 +8,14 @@ import urllib.parse
 from datetime import datetime, timezone
 from poe_monitor import check_for_drops
 
+
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 STATE_FILE = "data/sent_drops.json"
 
 API_URL = f"https://api.telegram.org/bot{BOT_TOKEN}/"
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,7 +24,7 @@ logging.basicConfig(
 
 
 def telegram_request(method, data):
-    encoded = urllib.parse.urlencode(data).encode()
+    encoded = urllib.parse.urlencode(data).encode("utf-8")
 
     request = urllib.request.Request(
         API_URL + method,
@@ -30,7 +32,7 @@ def telegram_request(method, data):
     )
 
     with urllib.request.urlopen(request, timeout=30) as response:
-        result = json.loads(response.read().decode())
+        result = json.loads(response.read().decode("utf-8"))
 
     if not result.get("ok"):
         raise RuntimeError(f"Telegram error: {result}")
@@ -74,7 +76,12 @@ def save_state(state):
     temporary_file = STATE_FILE + ".tmp"
 
     with open(temporary_file, "w", encoding="utf-8") as file:
-        json.dump(state, file, ensure_ascii=False, indent=2)
+        json.dump(
+            state,
+            file,
+            ensure_ascii=False,
+            indent=2
+        )
 
     os.replace(temporary_file, STATE_FILE)
 
@@ -114,9 +121,31 @@ def process_drop(game, title, url, message=None, image_url=None):
     state["sent"].append(drop_id)
     save_state(state)
 
+    logging.info("Notification sent: %s", title)
+
 
 def main():
     logging.info("MTX Goblin awakened!")
+
+    # Тестовый режим: отправляет пример сообщения
+    # и не запускает проверку настоящих кампаний.
+    if os.environ.get("TEST_MODE") == "1":
+        test_message = (
+            "🟠 PATH OF EXILE 1\n"
+            "━━━━━━━━━━━━━━\n\n"
+            "🎁 БЕСПЛАТНЫЙ DROP\n\n"
+            "📦 ТЕСТОВАЯ НАГРАДА\n\n"
+            "📅 Начало: 23.12.2026 10:00 UTC\n"
+            "📅 Конец: 26.12.2026 10:00 UTC\n\n"
+            "⏱ Условия:\n"
+            "Нужно посмотреть 3 часа трансляций.\n\n"
+            "🔗 Это тестовое сообщение MTX Goblin."
+        )
+
+        send_telegram(test_message)
+        logging.info("Test message sent.")
+        return
+
     logging.info(
         "Current UTC time: %s",
         datetime.now(timezone.utc)
@@ -125,11 +154,6 @@ def main():
     check_for_drops(process_drop)
 
     logging.info("MTX Goblin finished checking.")
-
-
-if __name__ == "__main__":
-    main()
-
 
 
 if __name__ == "__main__":
