@@ -5,6 +5,7 @@ import logging
 import urllib.request
 import urllib.parse
 from datetime import datetime, timezone
+from poe_monitor import check_for_drops
 
 # =====================================
 # MTX GOBLIN - CONFIGURATION
@@ -101,7 +102,7 @@ def main():
 
     logging.info("Current UTC time: %s", datetime.now(timezone.utc))
 
-    # Drop detection will be connected next.
+    check_for_drops(process_drop)
 
     logging.info("MTX Goblin finished checking.")
 
