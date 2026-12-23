@@ -5,8 +5,11 @@ import html
 import logging
 import urllib.request
 import urllib.parse
+import xml.etree.ElementTree as ET
 
+from html.parser import HTMLParser
 from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 
 
 GAMES = {
@@ -14,73 +17,257 @@ GAMES = {
     2694490: "🔵 PATH OF EXILE 2",
 }
 
-API = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
+STEAM_API = (
+    "https://api.steampowered.com/"
+    "ISteamNews/GetNewsForApp/v2/"
+)
 
-# Переводы известных наград. Неизвестные названия остаются на английском,
-# чтобы бот не выдавал выдуманный перевод за официальный.
+OFFICIAL_RSS = "https://www.pathofexile.com/news/rss"
+
+# Подтверждённые русские публикации конкретных кампаний.
+KNOWN_RUSSIAN_LINKS = {
+    "poe1_umbra":
+        "https://ru.pathofexile.com/forum/view-thread/4014068",
+
+    "poe2_full_release":
+        "https://www.pathofexile2.com/ru/community/post/995",
+}
+
 REWARD_TRANSLATIONS = {
     "Caged Hatchling Back Attachment":
         "Украшение на спину «Детёныш в клетке»",
+
     "Caged Hatchling Monster Back Attachment":
         "Украшение на спину «Детёныш в клетке»",
+
     "Bell Shrine Portal Effect":
         "Эффект портала «Колокольное святилище»",
+
     "Corruption Harvester Pet":
         "Питомец «Жнец порчи»",
+
     "Umbral Tentacle Slam Rare Finisher Effect":
         "Редкий эффект добивания «Теневой удар щупальцами»",
+
     "Umbral Portal Effect":
         "Эффект портала «Умбра»",
 }
 
 
-def fetch_news(app_id):
-    url = f"{API}?appid={app_id}&count=100&maxlength=0"
+class TextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.skip_depth = 0
 
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript"):
+            self.skip_depth += 1
+
+        if tag in (
+            "p", "br", "div", "li", "h1", "h2",
+            "h3", "h4", "tr"
+        ):
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "noscript"):
+            self.skip_depth = max(0, self.skip_depth - 1)
+
+        if tag in (
+            "p", "div", "li", "h1", "h2",
+            "h3", "h4", "tr"
+        ):
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip_depth:
+            self.parts.append(data)
+
+    def get_text(self):
+        text = " ".join(self.parts)
+        text = html.unescape(text)
+        text = re.sub(r"[ \t]+", " ", text)
+        text = re.sub(r" *\n *", "\n", text)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        return text.strip()
+
+
+def fetch_url(url, timeout=30):
     request = urllib.request.Request(
         url,
-        headers={"User-Agent": "MTX-Goblin/1.0"}
+        headers={
+            "User-Agent": "MTX-Goblin/2.0",
+            "Accept": "text/html,application/rss+xml,application/xml"
+        }
     )
 
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = json.loads(response.read().decode("utf-8"))
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read()
+
+
+def fetch_news(app_id):
+    url = (
+        f"{STEAM_API}?appid={app_id}"
+        "&count=100&maxlength=0"
+    )
+
+    data = json.loads(fetch_url(url).decode("utf-8"))
 
     return data.get("appnews", {}).get("newsitems", [])
 
 
-def add_russian_language(link):
-    """Добавляет параметр русского интерфейса, не ломая остальные параметры."""
-    if not link:
-        return link
+def fetch_official_rss():
+    try:
+        raw = fetch_url(OFFICIAL_RSS)
+        root = ET.fromstring(raw)
 
-    parts = urllib.parse.urlsplit(link)
-    query = urllib.parse.parse_qsl(
-        parts.query,
-        keep_blank_values=True
-    )
+        items = []
 
-    query = [
-        (key, value)
-        for key, value in query
-        if key.lower() != "l"
-    ]
+        for element in root.iter():
+            if element.tag.split("}")[-1].lower() != "item":
+                continue
 
-    query.append(("l", "russian"))
+            item = {}
 
-    return urllib.parse.urlunsplit((
-        parts.scheme,
-        parts.netloc,
-        parts.path,
-        urllib.parse.urlencode(query),
-        parts.fragment
-    ))
+            for child in element:
+                key = child.tag.split("}")[-1].lower()
+                item[key] = child.text or ""
+
+            title = item.get("title", "").strip()
+            link = item.get("link", "").strip()
+
+            if not title or not link:
+                continue
+
+            if not re.search(r"twitch\s*drops?", title, re.I):
+                continue
+
+            items.append(item)
+
+        logging.info(
+            "Official GGG RSS: found %s Twitch Drops articles",
+            len(items)
+        )
+
+        return items
+
+    except Exception:
+        logging.exception("Official GGG RSS fetch failed")
+        return []
+
+
+def get_published(value):
+    if not value:
+        return datetime.now(timezone.utc)
+
+    try:
+        result = parsedate_to_datetime(value)
+
+        if result.tzinfo is None:
+            result = result.replace(tzinfo=timezone.utc)
+
+        return result.astimezone(timezone.utc)
+
+    except Exception:
+        return datetime.now(timezone.utc)
+
+
+def get_official_article_text(url):
+    try:
+        raw = fetch_url(url, timeout=40)
+        source = raw.decode("utf-8", errors="replace")
+
+        parser = TextExtractor()
+        parser.feed(source)
+
+        return parser.get_text()
+
+    except Exception:
+        logging.exception(
+            "Could not read official GGG article: %s",
+            url
+        )
+        return ""
+
+
+def get_app_id(title, url=""):
+    value = f"{title} {url}".lower()
+
+    if "pathofexile2.com" in value:
+        return 2694490
+
+    if "pathofexile.com" in value:
+        return 238960
+
+    return None
+
+
+def normalize_official_link(url, app_id, title):
+    if not url:
+        return ""
+
+    lowered = title.lower()
+    parsed = urllib.parse.urlsplit(url)
+
+    # Известная русская публикация PoE 1.
+    if (
+        app_id == 238960
+        and "covens of umbra" in lowered
+        and "twitch" in lowered
+        and "drop" in lowered
+    ):
+        return KNOWN_RUSSIAN_LINKS["poe1_umbra"]
+
+    # Известная русская публикация PoE 2.
+    if (
+        app_id == 2694490
+        and "full release" in lowered
+        and "twitch" in lowered
+        and "drop" in lowered
+    ):
+        return KNOWN_RUSSIAN_LINKS["poe2_full_release"]
+
+    host = parsed.netloc.lower()
+    path = parsed.path
+
+    # Форум Path of Exile: используем русское зеркало
+    # только для адресов, которые действительно являются форумными.
+    if (
+        app_id == 238960
+        and "pathofexile.com" in host
+        and "/forum/view-thread/" in path
+    ):
+        return urllib.parse.urlunsplit((
+            "https",
+            "ru.pathofexile.com",
+            path,
+            parsed.query,
+            parsed.fragment
+        ))
+
+    # Страницы сообщества PoE 2 имеют языковой маршрут /ru/.
+    if (
+        app_id == 2694490
+        and "pathofexile2.com" in host
+        and "/community/post/" in path
+    ):
+        return urllib.parse.urlunsplit((
+            "https",
+            "www.pathofexile2.com",
+            "/ru" + path,
+            parsed.query,
+            parsed.fragment
+        ))
+
+    # Если русская версия не подтверждена, сохраняем
+    # исходную официальную ссылку.
+    return url
 
 
 def bbcode_to_text(content):
     text = html.unescape(content or "")
 
-    # Удаляем картинки из текста: изображения наград
-    # пока не прикрепляем, чтобы не показывать случайные арты.
     text = re.sub(
         r"\[img\].*?\[/img\]",
         " ",
@@ -130,7 +317,7 @@ def bbcode_to_text(content):
     return "\n".join(lines)
 
 
-def parse_date(value, published):
+def parse_date(value, published, default_zone):
     value = re.sub(
         r"(\d+)(st|nd|rd|th)",
         r"\1",
@@ -138,7 +325,7 @@ def parse_date(value, published):
         flags=re.I
     )
 
-    zone_match = re.search(
+    match = re.search(
         r"\b(PDT|PST|UTC)\b",
         value,
         re.I
@@ -150,18 +337,18 @@ def parse_date(value, published):
         "UTC": timezone.utc,
     }
 
-    if zone_match:
-        zone = zones[zone_match.group(1).upper()]
-        value = re.sub(
-            r"\b(PDT|PST|UTC)\b",
-            "",
-            value,
-            flags=re.I
-        )
-    else:
-        # В некоторых блоках Support a Streamer часовой пояс
-        # в тексте анонса не указан. Используем UTC.
-        zone = timezone.utc
+    zone = (
+        zones[match.group(1).upper()]
+        if match
+        else default_zone
+    )
+
+    value = re.sub(
+        r"\b(PDT|PST|UTC)\b",
+        "",
+        value,
+        flags=re.I
+    )
 
     value = value.replace(",", " ")
     value = re.sub(r"\s+", " ", value).strip()
@@ -212,7 +399,7 @@ def parse_date(value, published):
     return None
 
 
-def get_dates(text, published):
+def get_dates(text, published, default_zone):
     start_match = re.search(
         r"Start Time:\s*([^\n]+)",
         text,
@@ -226,19 +413,19 @@ def get_dates(text, published):
     )
 
     if start_match and end_match:
-        start = parse_date(
-            start_match.group(1),
-            published
+        return (
+            parse_date(
+                start_match.group(1),
+                published,
+                default_zone
+            ),
+            parse_date(
+                end_match.group(1),
+                published,
+                default_zone
+            )
         )
 
-        end = parse_date(
-            end_match.group(1),
-            published
-        )
-
-        return start, end
-
-    # Альтернативный формат Support a Streamer.
     match = re.search(
         r"from\s+(.+?)\s+to\s+(.+?)(?:\.|\n|$)",
         text,
@@ -247,22 +434,28 @@ def get_dates(text, published):
 
     if match:
         return (
-            parse_date(match.group(1), published),
-            parse_date(match.group(2), published),
+            parse_date(
+                match.group(1),
+                published,
+                default_zone
+            ),
+            parse_date(
+                match.group(2),
+                published,
+                default_zone
+            )
         )
 
     return None, None
 
 
 def get_sections(text):
-    lines = text.splitlines()
-
     sections = []
     current = None
 
-    for line in lines:
+    for line in text.splitlines():
         watch = re.search(
-            r"(?:Week\s+\d+\s+)?Twitch Drops\s*[-–:]\s*(.+)",
+            r"(?:Week\s+(\d+)\s+)?Twitch Drops\s*[-–:]\s*(.+)",
             line,
             re.I
         )
@@ -277,16 +470,10 @@ def get_sections(text):
             if current:
                 sections.append(current)
 
-            week_match = re.search(
-                r"Week\s+(\d+)",
-                line,
-                re.I
-            )
-
             current = {
                 "type": "watch",
-                "week": week_match.group(1) if week_match else None,
-                "reward": watch.group(1).strip(),
+                "week": watch.group(1),
+                "reward": watch.group(2).strip(),
                 "lines": [line],
             }
 
@@ -309,7 +496,6 @@ def get_sections(text):
             ):
                 sections.append(current)
                 current = None
-
             else:
                 current["lines"].append(line)
 
@@ -325,26 +511,28 @@ def get_reward(section):
 
     text = " ".join(section["lines"])
 
-    match = re.search(
+    patterns = [
         r"offering the (.+?) for purchasing",
-        text,
-        re.I
-    )
+        r"offering (.+?) for purchasing",
+    ]
 
-    if match:
-        return match.group(1).strip()
+    for pattern in patterns:
+        match = re.search(pattern, text, re.I)
+
+        if match:
+            return match.group(1).strip()
 
     return None
 
 
 def translate_reward(reward):
-    if not reward:
-        return None
-
     translated = REWARD_TRANSLATIONS.get(reward)
 
     if translated:
-        return f"{translated}\n<i>{html.escape(reward)}</i>"
+        return (
+            f"{html.escape(translated)}\n"
+            f"<i>{html.escape(reward)}</i>"
+        )
 
     return html.escape(reward)
 
@@ -404,8 +592,6 @@ def format_date(value):
 
 
 def format_section(section, reward, start, end, condition):
-    translated_reward = translate_reward(reward)
-
     if section["type"] == "watch":
         if section.get("week"):
             heading = f"🎁 <b>НЕДЕЛЯ {section['week']}</b>"
@@ -416,36 +602,45 @@ def format_section(section, reward, start, end, condition):
 
     return (
         f"{heading}\n"
-        f"📦 {translated_reward}\n"
+        f"📦 {translate_reward(reward)}\n"
         f"📅 {format_date(start)} — {format_date(end)}\n"
         f"⏱ {html.escape(condition)}"
     )
 
 
-def process_article(app_id, item, process_drop):
+def make_default_zone(text):
+    if re.search(r"\bPDT\b", text, re.I):
+        return timezone(timedelta(hours=-7))
+
+    if re.search(r"\bPST\b", text, re.I):
+        return timezone(timedelta(hours=-8))
+
+    # В анонсах GGG без обозначения зоны не угадываем
+    # PST/PDT: используем UTC как безопасное значение.
+    return timezone.utc
+
+
+def process_content(
+    app_id,
+    title,
+    link,
+    content,
+    published,
+    process_drop,
+    processed_campaigns
+):
     game = GAMES[app_id]
-
-    title = html.unescape(item.get("title", ""))
-    link = item.get("url", "")
-    content = item.get("contents", "")
-
-    if not link:
-        return
 
     if not re.search(r"twitch\s*drops?", title, re.I):
         return
 
-    link = add_russian_language(link)
     text = bbcode_to_text(content)
-
-    published = datetime.fromtimestamp(
-        item.get("date", 0),
-        timezone.utc
-    )
+    default_zone = make_default_zone(text)
 
     now = datetime.now(timezone.utc)
 
     formatted_sections = []
+    campaign_rewards = []
     active_count = 0
 
     for section in get_sections(text):
@@ -458,7 +653,8 @@ def process_article(app_id, item, process_drop):
 
         start, end = get_dates(
             section_text,
-            published
+            published,
+            default_zone
         )
 
         if not start or not end:
@@ -487,6 +683,8 @@ def process_article(app_id, item, process_drop):
         if start <= now <= end:
             active_count += 1
 
+        campaign_rewards.append(reward)
+
         formatted_sections.append(
             format_section(
                 section,
@@ -497,16 +695,21 @@ def process_article(app_id, item, process_drop):
             )
         )
 
-    # Не отправляем анонс заранее: ждём начала хотя бы одного этапа.
-    if active_count == 0:
-        logging.info(
-            "No active campaign sections yet: %s",
-            title
-        )
+    if not formatted_sections or active_count == 0:
         return
 
-    if not formatted_sections:
+    # Один и тот же анонс, найденный в RSS и Steam,
+    # не должен породить два сообщения за один запуск.
+    campaign_key = (
+        str(app_id)
+        + ":"
+        + "|".join(sorted(campaign_rewards))
+    )
+
+    if campaign_key in processed_campaigns:
         return
+
+    processed_campaigns.add(campaign_key)
 
     safe_game = html.escape(game)
     safe_link = html.escape(link, quote=True)
@@ -516,47 +719,144 @@ def process_article(app_id, item, process_drop):
         f"<b>TWITCH DROPS — АКТИВНАЯ КАМПАНИЯ</b>\n\n"
         + "\n\n━━━━━━━━━━━━━━\n\n".join(formatted_sections)
         + "\n\n"
-        + f'<a href="{safe_link}">Официальный анонс в Steam</a>'
+        + f'<a href="{safe_link}">Официальный анонс GGG</a>'
     )
 
-    # Один ID на весь анонс: одна кампания = одно уведомление.
+    # Название кампании строится по наградам,
+    # а не по заголовку источника.
+    campaign_title = " | ".join(sorted(campaign_rewards))
+
     process_drop(
         game,
-        title or "Twitch Drops campaign",
+        campaign_title,
         link,
         message=message
     )
 
-
-def check_for_drops(process_drop):
     logging.info(
-        "MTX Goblin checking official Steam news"
+        "Campaign processed: %s / %s",
+        game,
+        campaign_title
     )
 
-    for app_id in GAMES:
+
+def process_official_rss(process_drop, processed_campaigns):
+    items = fetch_official_rss()
+
+    for item in items:
+        title = html.unescape(item.get("title", "")).strip()
+        url = item.get("link", "").strip()
+
+        app_id = get_app_id(title, url)
+
+        if app_id is None:
+            # Общая RSS-лента Path of Exile может не указывать
+            # игру в URL. Определяем её по заголовку.
+            lowered = title.lower()
+
+            if "path of exile 2" in lowered:
+                app_id = 2694490
+            elif "path of exile 1" in lowered:
+                app_id = 238960
+            else:
+                app_id = 238960
+
+        published = get_published(item.get("pubdate"))
+
+        content = (
+            item.get("encoded", "")
+            or item.get("description", "")
+            or item.get("content", "")
+        )
+
+        # RSS часто содержит только краткое описание.
+        # Загружаем полную официальную страницу.
+        page_text = get_official_article_text(url)
+
+        if len(page_text) > len(bbcode_to_text(content)):
+            content = page_text
+
+        final_link = normalize_official_link(
+            url,
+            app_id,
+            title
+        )
+
+        process_content(
+            app_id,
+            title,
+            final_link,
+            content,
+            published,
+            process_drop,
+            processed_campaigns
+        )
+
+
+def process_steam_news(process_drop, processed_campaigns):
+    for app_id, game in GAMES.items():
         try:
             news = fetch_news(app_id)
 
             for item in news:
                 try:
-                    process_article(
+                    title = html.unescape(
+                        item.get("title", "")
+                    ).strip()
+
+                    link = item.get("url", "")
+
+                    content = item.get("contents", "")
+
+                    published = datetime.fromtimestamp(
+                        item.get("date", 0),
+                        timezone.utc
+                    )
+
+                    final_link = normalize_official_link(
+                        link,
                         app_id,
-                        item,
-                        process_drop
+                        title
+                    )
+
+                    process_content(
+                        app_id,
+                        title,
+                        final_link,
+                        content,
+                        published,
+                        process_drop,
+                        processed_campaigns
                     )
 
                 except Exception:
                     logging.exception(
-                        "Article processing failed: %s",
+                        "Steam article processing failed: %s",
                         item.get("title", "unknown")
                     )
 
         except Exception:
             logging.exception(
-                "News fetch failed for app %s",
-                app_id
+                "Steam news fetch failed for %s",
+                game
             )
 
-    logging.info(
-        "MTX Goblin finished checking"
+
+def check_for_drops(process_drop):
+    logging.info("MTX Goblin checking GGG and Steam sources")
+
+    processed_campaigns = set()
+
+    # Сначала официальные новости GGG.
+    process_official_rss(
+        process_drop,
+        processed_campaigns
     )
+
+    # Затем Steam API как дополнительный источник.
+    process_steam_news(
+        process_drop,
+        processed_campaigns
+    )
+
+    logging.info("MTX Goblin finished checking")
