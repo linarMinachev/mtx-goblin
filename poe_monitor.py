@@ -4,6 +4,7 @@ import re
 import html
 import logging
 import urllib.request
+import urllib.parse
 
 from datetime import datetime, timezone, timedelta
 
@@ -14,6 +15,23 @@ GAMES = {
 }
 
 API = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
+
+# Переводы известных наград. Неизвестные названия остаются на английском,
+# чтобы бот не выдавал выдуманный перевод за официальный.
+REWARD_TRANSLATIONS = {
+    "Caged Hatchling Back Attachment":
+        "Украшение на спину «Детёныш в клетке»",
+    "Caged Hatchling Monster Back Attachment":
+        "Украшение на спину «Детёныш в клетке»",
+    "Bell Shrine Portal Effect":
+        "Эффект портала «Колокольное святилище»",
+    "Corruption Harvester Pet":
+        "Питомец «Жнец порчи»",
+    "Umbral Tentacle Slam Rare Finisher Effect":
+        "Редкий эффект добивания «Теневой удар щупальцами»",
+    "Umbral Portal Effect":
+        "Эффект портала «Умбра»",
+}
 
 
 def fetch_news(app_id):
@@ -28,6 +46,34 @@ def fetch_news(app_id):
         data = json.loads(response.read().decode("utf-8"))
 
     return data.get("appnews", {}).get("newsitems", [])
+
+
+def add_russian_language(link):
+    """Добавляет параметр русского интерфейса, не ломая остальные параметры."""
+    if not link:
+        return link
+
+    parts = urllib.parse.urlsplit(link)
+    query = urllib.parse.parse_qsl(
+        parts.query,
+        keep_blank_values=True
+    )
+
+    query = [
+        (key, value)
+        for key, value in query
+        if key.lower() != "l"
+    ]
+
+    query.append(("l", "russian"))
+
+    return urllib.parse.urlunsplit((
+        parts.scheme,
+        parts.netloc,
+        parts.path,
+        urllib.parse.urlencode(query),
+        parts.fragment
+    ))
 
 
 def bbcode_to_text(content):
@@ -92,14 +138,11 @@ def parse_date(value, published):
         flags=re.I
     )
 
-    match = re.search(
+    zone_match = re.search(
         r"\b(PDT|PST|UTC)\b",
         value,
         re.I
     )
-
-    if not match:
-        return None
 
     zones = {
         "PDT": timezone(timedelta(hours=-7)),
@@ -107,14 +150,18 @@ def parse_date(value, published):
         "UTC": timezone.utc,
     }
 
-    zone = zones[match.group(1).upper()]
-
-    value = re.sub(
-        r"\b(PDT|PST|UTC)\b",
-        "",
-        value,
-        flags=re.I
-    )
+    if zone_match:
+        zone = zones[zone_match.group(1).upper()]
+        value = re.sub(
+            r"\b(PDT|PST|UTC)\b",
+            "",
+            value,
+            flags=re.I
+        )
+    else:
+        # В некоторых блоках Support a Streamer часовой пояс
+        # в тексте анонса не указан. Используем UTC.
+        zone = timezone.utc
 
     value = value.replace(",", " ")
     value = re.sub(r"\s+", " ", value).strip()
@@ -134,6 +181,8 @@ def parse_date(value, published):
         "%B %d %I %p",
         "%b %d %Y %I:%M %p",
         "%B %d %Y %I:%M %p",
+        "%b %d %Y %I %p",
+        "%B %d %Y %I %p",
     ]
 
     for fmt in formats:
@@ -189,7 +238,7 @@ def get_dates(text, published):
 
         return start, end
 
-    # Альтернативный формат дат в Support a Streamer.
+    # Альтернативный формат Support a Streamer.
     match = re.search(
         r"from\s+(.+?)\s+to\s+(.+?)(?:\.|\n|$)",
         text,
@@ -228,8 +277,15 @@ def get_sections(text):
             if current:
                 sections.append(current)
 
+            week_match = re.search(
+                r"Week\s+(\d+)",
+                line,
+                re.I
+            )
+
             current = {
                 "type": "watch",
+                "week": week_match.group(1) if week_match else None,
                 "reward": watch.group(1).strip(),
                 "lines": [line],
             }
@@ -240,6 +296,7 @@ def get_sections(text):
 
             current = {
                 "type": "subscription",
+                "week": None,
                 "reward": "",
                 "lines": [line],
             }
@@ -280,6 +337,18 @@ def get_reward(section):
     return None
 
 
+def translate_reward(reward):
+    if not reward:
+        return None
+
+    translated = REWARD_TRANSLATIONS.get(reward)
+
+    if translated:
+        return f"{translated}\n<i>{html.escape(reward)}</i>"
+
+    return html.escape(reward)
+
+
 def get_condition(section):
     text = " ".join(section["lines"])
 
@@ -313,14 +382,18 @@ def get_condition(section):
     count = match.group(1)
 
     condition = (
-        f"Купить или подарить {count} платных "
+        f"Купить или подарить {count} платные "
         f"подписки Twitch."
     )
 
     if re.search(r"any tier", text, re.I):
         condition += " Подписки любого уровня."
 
-    if re.search(r"Prime Subs? are excluded|Prime.*excluded", text, re.I):
+    if re.search(
+        r"Prime Subs? are excluded|Prime.*excluded",
+        text,
+        re.I
+    ):
         condition += " Prime не учитывается."
 
     return condition
@@ -328,6 +401,25 @@ def get_condition(section):
 
 def format_date(value):
     return value.strftime("%d.%m.%Y %H:%M UTC")
+
+
+def format_section(section, reward, start, end, condition):
+    translated_reward = translate_reward(reward)
+
+    if section["type"] == "watch":
+        if section.get("week"):
+            heading = f"🎁 <b>НЕДЕЛЯ {section['week']}</b>"
+        else:
+            heading = "🎁 <b>БЕСПЛАТНЫЙ TWITCH DROP</b>"
+    else:
+        heading = "💎 <b>НАГРАДА ЗА ПОДПИСКИ</b>"
+
+    return (
+        f"{heading}\n"
+        f"📦 {translated_reward}\n"
+        f"📅 {format_date(start)} — {format_date(end)}\n"
+        f"⏱ {html.escape(condition)}"
+    )
 
 
 def process_article(app_id, item, process_drop):
@@ -343,6 +435,7 @@ def process_article(app_id, item, process_drop):
     if not re.search(r"twitch\s*drops?", title, re.I):
         return
 
+    link = add_russian_language(link)
     text = bbcode_to_text(content)
 
     published = datetime.fromtimestamp(
@@ -351,6 +444,9 @@ def process_article(app_id, item, process_drop):
     )
 
     now = datetime.now(timezone.utc)
+
+    formatted_sections = []
+    active_count = 0
 
     for section in get_sections(text):
         reward = get_reward(section)
@@ -372,9 +468,9 @@ def process_article(app_id, item, process_drop):
             )
             continue
 
-        if now < start or now > end:
+        if end < now:
             logging.info(
-                "Campaign inactive: %s",
+                "Campaign section already ended: %s",
                 reward
             )
             continue
@@ -388,32 +484,48 @@ def process_article(app_id, item, process_drop):
             )
             continue
 
-        if section["type"] == "watch":
-            kind = "🎁 <b>БЕСПЛАТНЫЙ TWITCH DROP</b>"
-        else:
-            kind = "💎 <b>НАГРАДА ЗА ПОДПИСКИ</b>"
+        if start <= now <= end:
+            active_count += 1
 
-        safe_game = html.escape(game)
-        safe_reward = html.escape(reward)
-        safe_condition = html.escape(condition)
-        safe_link = html.escape(link, quote=True)
-
-        message = (
-            f"<b>{safe_game}</b>\n\n"
-            f"{kind}\n\n"
-            f"📦 <b>{safe_reward}</b>\n\n"
-            f"📅 <b>Начало:</b> {format_date(start)}\n"
-            f"📅 <b>Конец:</b> {format_date(end)}\n\n"
-            f"⏱ <b>Условия:</b>\n{safe_condition}\n\n"
-            f'<a href="{safe_link}">Официальный анонс в Steam</a>'
+        formatted_sections.append(
+            format_section(
+                section,
+                reward,
+                start,
+                end,
+                condition
+            )
         )
 
-        process_drop(
-            game,
-            reward,
-            link,
-            message=message
+    # Не отправляем анонс заранее: ждём начала хотя бы одного этапа.
+    if active_count == 0:
+        logging.info(
+            "No active campaign sections yet: %s",
+            title
         )
+        return
+
+    if not formatted_sections:
+        return
+
+    safe_game = html.escape(game)
+    safe_link = html.escape(link, quote=True)
+
+    message = (
+        f"<b>{safe_game}</b>\n\n"
+        f"<b>TWITCH DROPS — АКТИВНАЯ КАМПАНИЯ</b>\n\n"
+        + "\n\n━━━━━━━━━━━━━━\n\n".join(formatted_sections)
+        + "\n\n"
+        + f'<a href="{safe_link}">Официальный анонс в Steam</a>'
+    )
+
+    # Один ID на весь анонс: одна кампания = одно уведомление.
+    process_drop(
+        game,
+        title or "Twitch Drops campaign",
+        link,
+        message=message
+    )
 
 
 def check_for_drops(process_drop):
