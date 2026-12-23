@@ -5,250 +5,146 @@ import html
 import logging
 import urllib.request
 
-from html.parser import HTMLParser
 from datetime import datetime, timezone, timedelta
-from urllib.parse import quote
 
-# Официальные Steam App ID
 GAMES = {
     238960: "🟠 PATH OF EXILE 1",
     2694490: "🔵 PATH OF EXILE 2",
 }
 
-API = (
-    "https://api.steampowered.com/"
-    "ISteamNews/GetNewsForApp/v2/"
-)
-
-
-class ArticleParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.text = []
-        self.images = []
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-
-        if tag in ("p", "div", "br", "h1", "h2", "h3", "li"):
-            self.text.append("\n")
-
-        if tag == "img":
-            self.images.append({
-                "src": attrs.get("src", ""),
-                "alt": attrs.get("alt", ""),
-                "title": attrs.get("title", ""),
-            })
-
-    def handle_data(self, data):
-        self.text.append(data)
-
-    def get_text(self):
-    value = html.unescape(" ".join(self.text))
-
-    # Превращаем BBCode-разметку Steam в отдельные строки
-    value = re.sub(
-        r"\[/?(?:h[1-6]|p|div|br|li|list|ul|ol)\b[^\]]*\]",
-        "\n",
-        value,
-        flags=re.I
-    )
-
-    # Убираем форматирование
-    value = re.sub(
-        r"\[/?(?:b|i|u|strike|url|quote|center)\b[^\]]*\]",
-        "",
-        value,
-        flags=re.I
-    )
-
-    # Убираем HTML-разметку
-    value = re.sub(r"<[^>]+>", " ", value)
-
-    # Чистим пробелы, сохраняя разделение строк
-    lines = [
-        re.sub(r"\s+", " ", line).strip()
-        for line in value.splitlines()
-    ]
-
-    return "\n".join(line for line in lines if line)
+API = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 
 
 def fetch_news(app_id):
-    url = (
-        f"{API}?appid={app_id}"
-        "&count=100&maxlength=0"
-    )
-
+    url = f"{API}?appid={app_id}&count=100&maxlength=0"
     request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "MTX-Goblin/1.0"}
+        url, headers={"User-Agent": "MTX-Goblin/1.0"}
     )
-
     with urllib.request.urlopen(request, timeout=30) as response:
         data = json.loads(response.read().decode("utf-8"))
-
     return data.get("appnews", {}).get("newsitems", [])
 
 
-def parse_date(value, published):
-    value = value.strip()
-    value = re.sub(
-        r"(\d+)(st|nd|rd|th)",
-        r"\1",
-        value,
-        flags=re.I
+def bbcode_to_text(content):
+    text = html.unescape(content or "")
+    text = re.sub(r"\[img\].*?\[/img\]", " ", text, flags=re.I | re.S)
+    text = re.sub(r"\[url=[^\]]*\](.*?)\[/url\]", r"\1", text, flags=re.I | re.S)
+    text = re.sub(
+        r"\[/?(?:h[1-6]|p|div|br|li|list|ul|ol)\b[^\]]*\]",
+        "\n", text, flags=re.I
     )
+    text = re.sub(r"\[\*\]", "\n", text)
+    text = re.sub(
+        r"\[/?(?:b|i|u|strike|quote|center|list)\b[^\]]*\]",
+        "", text, flags=re.I
+    )
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\[/?[a-zA-Z0-9_]+[^\]]*\]", " ", text)
 
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r"\s+", " ", line).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def parse_date(value, published):
+    value = re.sub(r"(\d+)(st|nd|rd|th)", r"\1", value, flags=re.I)
     match = re.search(r"\b(PDT|PST|UTC)\b", value, re.I)
-
     if not match:
         return None
-
-    zone_name = match.group(1).upper()
 
     zones = {
         "PDT": timezone(timedelta(hours=-7)),
         "PST": timezone(timedelta(hours=-8)),
         "UTC": timezone.utc,
     }
-
-    zone = zones[zone_name]
+    zone = zones[match.group(1).upper()]
     value = re.sub(r"\b(PDT|PST|UTC)\b", "", value, flags=re.I)
     value = value.replace(",", " ")
     value = re.sub(r"\s+", " ", value).strip()
 
     formats = [
-        "%I%p %b %d",
-        "%I %p %b %d",
-        "%I%p %B %d",
-        "%I %p %B %d",
-        "%b %d %I%p",
-        "%b %d %I %p",
-        "%B %d %I%p",
-        "%B %d %I %p",
-        "%B %d %Y %I:%M %p",
+        "%I%p %b %d", "%I %p %b %d",
+        "%I:%M%p %b %d", "%I:%M %p %b %d",
+        "%I%p %B %d", "%I %p %B %d",
+        "%I:%M%p %B %d", "%I:%M %p %B %d",
+        "%b %d %I%p", "%b %d %I %p",
+        "%B %d %I%p", "%B %d %I %p",
         "%b %d %Y %I:%M %p",
+        "%B %d %Y %I:%M %p",
     ]
 
     for fmt in formats:
         try:
             result = datetime.strptime(value, fmt)
-
             if "%Y" not in fmt:
                 result = result.replace(year=published.year)
+            result = result.replace(tzinfo=zone).astimezone(timezone.utc)
 
-            return result.replace(
-                tzinfo=zone
-            ).astimezone(timezone.utc)
+            # Если дата без года оказалась сильно раньше публикации,
+            # возможно, кампания относится к следующему году.
+            if "%Y" not in fmt and result < published - timedelta(days=180):
+                result = result.replace(year=published.year + 1)
 
+            return result
         except ValueError:
-            continue
-
+            pass
     return None
 
 
 def get_dates(text, published):
-    start_match = re.search(
-        r"Start Time\s*:\s*([^\n]+)",
-        text,
-        re.I
+    start_match = re.search(r"Start Time:\s*([^\n]+)", text, re.I)
+    end_match = re.search(r"End Time:\s*([^\n]+)", text, re.I)
+
+    if start_match and end_match:
+        start = parse_date(start_match.group(1), published)
+        end = parse_date(end_match.group(1), published)
+        return start, end
+
+    # Формат дат, который иногда используется в Support a Streamer.
+    match = re.search(
+        r"from\s+(.+?)\s+to\s+(.+?)(?:\.|\n|$)",
+        text, re.I
     )
-
-    end_match = re.search(
-        r"End Time\s*:\s*([^\n]+)",
-        text,
-        re.I
-    )
-
-    if not start_match or not end_match:
-        return None, None
-
-    start = parse_date(start_match.group(1), published)
-    end = parse_date(end_match.group(1), published)
-
-    return start, end
-
-
-def normalize(value):
-    return re.sub(
-        r"[^a-z0-9]+",
-        " ",
-        value.lower()
-    ).strip()
-
-
-def find_reward_image(reward, images):
-    reward_words = {
-        word for word in normalize(reward).split()
-        if len(word) >= 4
-    }
-
-    if not reward_words:
-        return None
-
-    for image in images:
-        description = normalize(
-            image.get("alt", "") + " " +
-            image.get("title", "") + " " +
-            image.get("src", "").split("/")[-1]
+    if match:
+        return (
+            parse_date(match.group(1), published),
+            parse_date(match.group(2), published),
         )
 
-        image_words = set(description.split())
-
-        # Требуем совпадения всех значимых слов названия.
-        if reward_words.issubset(image_words):
-            src = image.get("src", "")
-
-            if src.startswith("https://"):
-                return src
-
-    return None
+    return None, None
 
 
 def get_sections(text):
-    lines = [
-        line.strip()
-        for line in text.splitlines()
-        if line.strip()
-    ]
-
+    lines = text.splitlines()
     sections = []
     current = None
 
     for line in lines:
-        match = re.match(
+        watch = re.search(
             r"(?:Week\s+\d+\s+)?Twitch Drops\s*[-–:]\s*(.+)",
-            line,
-            re.I
+            line, re.I
         )
+        support = re.search(r"Support a Streamer", line, re.I)
 
-        support = re.search(
-            r"Support a Streamer",
-            line,
-            re.I
-        )
-
-        if match:
+        if watch:
             if current:
                 sections.append(current)
-
             current = {
                 "type": "watch",
-                "reward": match.group(1).strip(),
-                "lines": [line]
+                "reward": watch.group(1).strip(),
+                "lines": [line],
             }
-
         elif support:
             if current:
                 sections.append(current)
-
             current = {
                 "type": "subscription",
                 "reward": "",
-                "lines": [line]
+                "lines": [line],
             }
-
         elif current:
             if re.match(r"^(FAQ|How to|Linking your)", line, re.I):
                 sections.append(current)
@@ -264,20 +160,14 @@ def get_sections(text):
 
 def get_reward(section):
     if section["type"] == "watch":
-        return section["reward"]
+        return section["reward"].strip(" .:-")
 
     text = " ".join(section["lines"])
-
     match = re.search(
         r"offering the (.+?) for purchasing",
-        text,
-        re.I
+        text, re.I
     )
-
-    if match:
-        return match.group(1).strip()
-
-    return None
+    return match.group(1).strip() if match else None
 
 
 def get_condition(section):
@@ -286,24 +176,16 @@ def get_condition(section):
     if section["type"] == "watch":
         match = re.search(
             r"after\s+(.+?)\s+of accumulated watch time",
-            text,
-            re.I
+            text, re.I
         )
-
         if match:
-            return (
-                f"Смотреть трансляции в категории игры "
-                f"{match.group(1).strip()}."
-            )
-
+            return f"Нужно накопить {match.group(1).strip()} просмотра трансляций."
         return None
 
     match = re.search(
         r"(purchasing or gifting .+?)(?:\.|$)",
-        text,
-        re.I
+        text, re.I
     )
-
     if match:
         return "Платная награда: " + match.group(1).strip() + "."
 
@@ -315,42 +197,26 @@ def format_date(value):
 
 
 def process_article(app_id, item, process_drop):
-    game = GAMES[app_id]
-
     title = html.unescape(item.get("title", ""))
     link = item.get("url", "")
     content = item.get("contents", "")
 
-    if not link:
+    if not link or not re.search(r"twitch\s*drops?", title, re.I):
         return
 
-    if not re.search(r"twitch\s*drops?", title, re.I):
-        return
-
-    parser = ArticleParser()
-    parser.feed(content)
-
-    text = parser.get_text()
-    images = parser.images
-
+    text = bbcode_to_text(content)
     published = datetime.fromtimestamp(
-        item.get("date", 0),
-        timezone.utc
+        item.get("date", 0), timezone.utc
     )
-
-    sections = get_sections(text)
     now = datetime.now(timezone.utc)
 
-    for section in sections:
+    for section in get_sections(text):
         reward = get_reward(section)
-
         if not reward:
             continue
 
-        start, end = get_dates(
-            "\n".join(section["lines"]),
-            published
-        )
+        section_text = "\n".join(section["lines"])
+        start, end = get_dates(section_text, published)
 
         if not start or not end:
             logging.info("Dates not verified: %s", reward)
@@ -361,12 +227,9 @@ def process_article(app_id, item, process_drop):
             continue
 
         condition = get_condition(section)
-
         if not condition:
             logging.info("Condition not verified: %s", reward)
             continue
-
-        image_url = find_reward_image(reward, images)
 
         kind = (
             "🎁 БЕСПЛАТНЫЙ DROP"
@@ -375,7 +238,7 @@ def process_article(app_id, item, process_drop):
         )
 
         message = (
-            f"{game}\n"
+            f"{GAMES[app_id]}\n"
             f"━━━━━━━━━━━━━━\n\n"
             f"{kind}\n\n"
             f"📦 {reward}\n\n"
@@ -385,12 +248,11 @@ def process_article(app_id, item, process_drop):
             f"🔗 Официальный анонс:\n{link}"
         )
 
+        # Изображение пока намеренно не прикрепляем:
+        # не отправляем случайную картинку вместо награды.
         process_drop(
-            game,
-            reward,
-            link,
-            message=message,
-            image_url=image_url
+            GAMES[app_id], reward, link,
+            message=message, image_url=None
         )
 
 
@@ -399,25 +261,15 @@ def check_for_drops(process_drop):
 
     for app_id in GAMES:
         try:
-            news = fetch_news(app_id)
-
-            for item in news:
+            for item in fetch_news(app_id):
                 try:
-                    process_article(
-                        app_id,
-                        item,
-                        process_drop
-                    )
+                    process_article(app_id, item, process_drop)
                 except Exception:
                     logging.exception(
                         "Article processing failed: %s",
                         item.get("title", "unknown")
                     )
-
         except Exception:
-            logging.exception(
-                "News fetch failed for app %s",
-                app_id
-            )
+            logging.exception("News fetch failed for app %s", app_id)
 
     logging.info("MTX Goblin finished checking")
