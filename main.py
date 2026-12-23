@@ -6,6 +6,7 @@ import logging
 import urllib.request
 import urllib.parse
 import uuid
+import time
 
 from datetime import datetime, timezone
 from poe_monitor import check_for_drops
@@ -138,13 +139,25 @@ def send_game_message(game, message):
     image_path = GAME_LOGOS.get(game)
 
     if image_path and os.path.isfile(image_path):
-        try:
-            send_photo(image_path, message)
-            logging.info("Image notification sent: %s", game)
-            return
+        for attempt in range(1, 4):
+            try:
+                send_photo(image_path, message)
+                logging.info("Image notification sent: %s", game)
+                return
 
-        except Exception as error:
-            logging.warning("Image sending failed: %s", error)
+            except Exception as error:
+                logging.warning(
+                    "Image sending attempt %s/3 failed: %s",
+                    attempt,
+                    error
+                )
+
+                if attempt < 3:
+                    time.sleep(attempt * 3)
+
+        logging.warning(
+            "All image attempts failed. Sending text instead."
+        )
 
     else:
         logging.warning("Image not found: %s", image_path)
@@ -181,6 +194,125 @@ def process_drop(game, title, url, message=None, image_url=None):
     logging.info("Notification sent: %s", title)
 
 
+def make_test_message(
+    game,
+    kind,
+    reward,
+    start,
+    end,
+    condition,
+    link
+):
+    return (
+        f"<b>{game}</b>\n\n"
+        f"{kind}\n\n"
+        f"📦 <b>{html.escape(reward)}</b>\n\n"
+        f"📅 <b>Начало:</b> {start}\n"
+        f"📅 <b>Конец:</b> {end}\n\n"
+        f"⏱ <b>Условия:</b>\n{html.escape(condition)}\n\n"
+        f'<a href="{html.escape(link, quote=True)}">'
+        f"Официальный анонс в Steam</a>"
+    )
+
+
+def send_latest_drop_tests():
+    poe1 = "🟠 PATH OF EXILE 1"
+    poe2 = "🔵 PATH OF EXILE 2"
+
+    poe1_link = (
+        "https://steamcommunity.com/games/PathofExile/"
+        "announcements/detail/1849192144184779"
+    )
+
+    poe2_link = (
+        "https://store.steampowered.com/news/app/2694490/"
+        "view/698783771464302605"
+    )
+
+    tests = [
+        (
+            poe1,
+            "🎁 <b>БЕСПЛАТНЫЙ TWITCH DROP</b>",
+            "Umbral Tentacle Slam Rare Finisher Effect",
+            "13.11.2026 19:00 UTC",
+            "22.11.2026 19:00 UTC",
+            "Посмотреть 3 часа трансляций в категории Path of Exile на Twitch.",
+            poe1_link
+        ),
+        (
+            poe1,
+            "💎 <b>НАГРАДА ЗА ПОДПИСКИ</b>",
+            "Umbral Portal Effect",
+            "13.11.2026 19:00 UTC",
+            "22.11.2026 19:00 UTC",
+            "Купить или подарить 2 платные подписки Twitch любого уровня во время трансляции Path of Exile 1. Prime не учитывается.",
+            poe1_link
+        ),
+        (
+            poe2,
+            "🎁 <b>БЕСПЛАТНЫЙ TWITCH DROP — НЕДЕЛЯ 1</b>",
+            "Caged Hatchling Back Attachment",
+            "11.12.2026 19:00 UTC",
+            "19.12.2026 11:00 UTC",
+            "Посмотреть 3 часа трансляций в категории Path of Exile 2 на Twitch в течение первой недели кампании.",
+            poe2_link
+        ),
+        (
+            poe2,
+            "🎁 <b>БЕСПЛАТНЫЙ TWITCH DROP — НЕДЕЛЯ 2</b>",
+            "Bell Shrine Portal Effect",
+            "19.12.2026 11:00 UTC",
+            "26.12.2026 11:00 UTC",
+            "Посмотреть 3 часа трансляций в категории Path of Exile 2 на Twitch в течение второй недели кампании.",
+            poe2_link
+        ),
+        (
+            poe2,
+            "💎 <b>НАГРАДА ЗА ПОДПИСКИ</b>",
+            "Corruption Harvester Pet",
+            "11.12.2026 19:00 UTC",
+            "26.12.2026 10:59 UTC",
+            "Купить или подарить 2 платные подписки Twitch любого уровня во время трансляции Path of Exile 2. Prime не учитывается.",
+            poe2_link
+        )
+    ]
+
+    logging.info("Sending latest campaign test messages.")
+
+    for index, test in enumerate(tests, start=1):
+        game, kind, reward, start, end, condition, link = test
+
+        message = make_test_message(
+            game,
+            kind,
+            reward,
+            start,
+            end,
+            condition,
+            link
+        )
+
+        try:
+            send_game_message(game, message)
+            logging.info(
+                "Test message %s/%s sent: %s",
+                index,
+                len(tests),
+                reward
+            )
+
+        except Exception:
+            logging.exception(
+                "Test message failed: %s",
+                reward
+            )
+
+        if index < len(tests):
+            time.sleep(2)
+
+    logging.info("Latest campaign tests finished.")
+
+
 def main():
     logging.info("MTX Goblin awakened!")
 
@@ -189,38 +321,7 @@ def main():
     )
 
     if test_mode:
-        tests = [
-            (
-                "🟠 PATH OF EXILE 1",
-                "Тестовая награда PoE 1",
-                "🎁 <b>БЕСПЛАТНЫЙ DROP</b>\n\n"
-                "📦 Тестовая награда PoE 1\n\n"
-                "📅 <b>Начало:</b> 23.12.2026 10:00 UTC\n"
-                "📅 <b>Конец:</b> 26.12.2026 10:00 UTC\n\n"
-                "⏱ <b>Условие:</b> 3 часа просмотра трансляций.\n\n"
-                '<a href="https://store.steampowered.com/app/238960/?l=russian">'
-                "Официальный анонс в Steam</a>"
-            ),
-            (
-                "🔵 PATH OF EXILE 2",
-                "Тестовая награда PoE 2",
-                "💎 <b>НАГРАДА ЗА ПОДПИСКИ</b>\n\n"
-                "📦 Тестовая награда PoE 2\n\n"
-                "📅 <b>Начало:</b> 23.12.2026 10:00 UTC\n"
-                "📅 <b>Конец:</b> 26.12.2026 10:00 UTC\n\n"
-                "💎 <b>Условие:</b> 2 платные подписки Twitch. Prime не учитывается.\n\n"
-                '<a href="https://store.steampowered.com/app/2694490/?l=russian">'
-                "Официальный анонс в Steam</a>"
-            )
-        ]
-
-        for game, title, message in tests:
-            try:
-                send_game_message(game, message)
-            except Exception:
-                logging.exception("Test message failed: %s", title)
-
-        logging.info("Test messages sent.")
+        send_latest_drop_tests()
         return
 
     logging.info(
