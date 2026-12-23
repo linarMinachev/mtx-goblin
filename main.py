@@ -5,6 +5,7 @@ import html
 import logging
 import urllib.request
 import urllib.parse
+import uuid
 
 from datetime import datetime, timezone
 from poe_monitor import check_for_drops
@@ -16,12 +17,9 @@ CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 STATE_FILE = "data/sent_drops.json"
 API_URL = f"https://api.telegram.org/bot{BOT_TOKEN}/"
 
-# Логотипы игр из Steam CDN
 GAME_LOGOS = {
-    "🟠 PATH OF EXILE 1":
-        "https://cdn.cloudflare.steamstatic.com/steam/apps/238960/logo.png",
-    "🔵 PATH OF EXILE 2":
-        "https://cdn.cloudflare.steamstatic.com/steam/apps/2694490/logo.png",
+    "🟠 PATH OF EXILE 1": "assets/poe1.png",
+    "🔵 PATH OF EXILE 2": "assets/poe2.png",
 }
 
 logging.basicConfig(
@@ -56,13 +54,54 @@ def send_telegram(message):
     })
 
 
-def send_photo(image_url, caption):
-    telegram_request("sendPhoto", {
-        "chat_id": CHAT_ID,
-        "photo": image_url,
-        "caption": caption[:1024],
-        "parse_mode": "HTML"
-    })
+def send_photo(image_path, caption):
+    boundary = "----MTXGoblin" + uuid.uuid4().hex
+
+    with open(image_path, "rb") as image_file:
+        image_data = image_file.read()
+
+    filename = os.path.basename(image_path)
+
+    parts = []
+
+    def add_field(name, value):
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n".encode("utf-8")
+        )
+
+    add_field("chat_id", CHAT_ID)
+    add_field("caption", caption[:1024])
+    add_field("parse_mode", "HTML")
+
+    parts.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="photo"; filename="{filename}"\r\n'
+        f"Content-Type: image/png\r\n\r\n".encode("utf-8")
+        + image_data
+        + b"\r\n"
+    )
+
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+
+    body = b"".join(parts)
+
+    request = urllib.request.Request(
+        API_URL + "sendPhoto",
+        data=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}"
+        }
+    )
+
+    with urllib.request.urlopen(request, timeout=60) as response:
+        result = json.loads(response.read().decode("utf-8"))
+
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram error: {result}")
+
+    return result
 
 
 def load_state():
@@ -95,6 +134,21 @@ def save_state(state):
     os.replace(temporary_file, STATE_FILE)
 
 
+def send_game_message(game, message):
+    image_path = GAME_LOGOS.get(game)
+
+    if image_path and os.path.isfile(image_path):
+        try:
+            send_photo(image_path, message)
+            logging.info("Image notification sent: %s", game)
+            return
+
+        except Exception as error:
+            logging.warning("Image sending failed: %s", error)
+
+    send_telegram(message)
+
+
 def process_drop(game, title, url, message=None, image_url=None):
     state = load_state()
 
@@ -116,22 +170,7 @@ def process_drop(game, title, url, message=None, image_url=None):
             f'<a href="{safe_url}">Официальный анонс в Steam</a>'
         )
 
-    logo_url = image_url or GAME_LOGOS.get(game)
-
-    if logo_url:
-        try:
-            send_photo(logo_url, message)
-            logging.info("Logo notification sent: %s", title)
-
-        except Exception as error:
-            logging.warning(
-                "Logo failed, sending text instead: %s",
-                error
-            )
-            send_telegram(message)
-
-    else:
-        send_telegram(message)
+    send_game_message(game, message)
 
     state["sent"].append(drop_id)
     save_state(state)
@@ -142,8 +181,11 @@ def process_drop(game, title, url, message=None, image_url=None):
 def main():
     logging.info("MTX Goblin awakened!")
 
-    # Тестовый режим: отправляет два тестовых уведомления.
-    if os.environ.get("TEST_MODE") == "1":
+    test_mode = os.environ.get("TEST_MODE", "").lower() in (
+        "1", "true", "yes"
+    )
+
+    if test_mode:
         tests = [
             (
                 "🟠 PATH OF EXILE 1",
@@ -153,7 +195,8 @@ def main():
                 "📅 <b>Начало:</b> 23.12.2026 10:00 UTC\n"
                 "📅 <b>Конец:</b> 26.12.2026 10:00 UTC\n\n"
                 "⏱ <b>Условие:</b> 3 часа просмотра трансляций.\n\n"
-                '<a href="https://store.steampowered.com/app/238960/">Официальный анонс в Steam</a>'
+                '<a href="https://store.steampowered.com/app/238960/?l=russian">'
+                "Официальный анонс в Steam</a>"
             ),
             (
                 "🔵 PATH OF EXILE 2",
@@ -163,21 +206,16 @@ def main():
                 "📅 <b>Начало:</b> 23.12.2026 10:00 UTC\n"
                 "📅 <b>Конец:</b> 26.12.2026 10:00 UTC\n\n"
                 "💎 <b>Условие:</b> 2 платные подписки Twitch. Prime не учитывается.\n\n"
-                '<a href="https://store.steampowered.com/app/2694490/">Официальный анонс в Steam</a>'
+                '<a href="https://store.steampowered.com/app/2694490/?l=russian">'
+                "Официальный анонс в Steam</a>"
             )
         ]
 
         for game, title, message in tests:
-            logo = GAME_LOGOS.get(game)
-
             try:
-                if logo:
-                    send_photo(logo, message)
-                else:
-                    send_telegram(message)
-            except Exception as error:
-                logging.warning("Test logo failed: %s", error)
-                send_telegram(message)
+                send_game_message(game, message)
+            except Exception:
+                logging.exception("Test message failed: %s", title)
 
         logging.info("Test messages sent.")
         return
