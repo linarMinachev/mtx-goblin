@@ -32,6 +32,10 @@ jobs:
 
       - name: Save notification history
         run: |
+          mkdir -p data
+          if [ ! -f data/sent_drops.json ]; then
+            echo '{"sent": []}' > data/sent_drops.json
+          fi
           git config user.name "MTX Goblin"
           git config user.email "mtx-goblin@users.noreply.github.com"
           git add data/sent_drops.json
