@@ -18,8 +18,8 @@ STATE_FILE = "data/sent_drops.json"
 API_URL = f"https://api.telegram.org/bot{BOT_TOKEN}/"
 
 GAME_LOGOS = {
-    "🟠 PATH OF EXILE 1": "assets/poe1.png",
-    "🔵 PATH OF EXILE 2": "assets/poe2.png",
+    "🟠 PATH OF EXILE 1": "assets/1poe.jpg",
+    "🔵 PATH OF EXILE 2": "assets/2poe.jpg",
 }
 
 logging.basicConfig(
@@ -78,7 +78,7 @@ def send_photo(image_path, caption):
     parts.append(
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="photo"; filename="{filename}"\r\n'
-        f"Content-Type: image/png\r\n\r\n".encode("utf-8")
+        f"Content-Type: image/jpeg\r\n\r\n".encode("utf-8")
         + image_data
         + b"\r\n"
     )
@@ -145,6 +145,9 @@ def send_game_message(game, message):
 
         except Exception as error:
             logging.warning("Image sending failed: %s", error)
+
+    else:
+        logging.warning("Image not found: %s", image_path)
 
     send_telegram(message)
 
